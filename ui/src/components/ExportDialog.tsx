@@ -82,9 +82,25 @@ export default function ExportDialog({ open, onClose }: Props) {
     volumeSize: context.store.volume.volumeBytes,
   };
 
-  const handleExport = () => {
+  const handleExport = async () => {
     if (fromRadioValue === "directory") {
       track({ ...metrics, exportType: "toLocalFile" });
+
+      const fullPath = `${path}/${fileName}`;
+      try {
+        const result = await ddClient.extension.host?.cli.exec("ls", [fullPath]);
+        if (result && result.stdout !== undefined) {
+          const confirm = window.confirm(
+            `The file "${fileName}" already exists in the selected directory. Do you want to overwrite it?`
+          );
+          if (!confirm) {
+            return;
+          }
+        }
+      } catch (e) {
+        // File doesn't exist or ls failed, proceed with export
+      }
+
       exportVolume({ path, fileName });
     } else if (fromRadioValue === "new-image") {
       track({ ...metrics, exportType: "toNewImage" });
