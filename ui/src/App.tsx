@@ -180,6 +180,8 @@ export function App() {
           ];
         }
 
+        const project = params.row.volumeLabels?.["com.docker.compose.project"];
+
         return [
           <GridActionsCellItem
             key={"action_view_volume_" + params.row.id}
@@ -215,6 +217,19 @@ export function App() {
             onClick={handleExport(params.row)}
             disabled={params.row.volumeSize === "0 B"}
           />,
+          project ? (
+            <GridActionsCellItem
+              key={"action_export_stack_" + params.row.id}
+              icon={
+                <Tooltip title={`Export entire stack (${project})`}>
+                  <UploadIcon color="primary" />
+                </Tooltip>
+              }
+              label="Export entire stack"
+              onClick={handleExportStack(project)}
+              showInMenu
+            />
+          ) : null,
           <GridActionsCellItem
             key={"action_import_" + params.row.id}
             icon={
@@ -264,6 +279,27 @@ export function App() {
       },
     },
   ];
+
+  const handleExportStack = (project: string) => async () => {
+    track({ action: "ExportStackPopup", project });
+
+    const result = await ddClient.desktopUI.dialog.showOpenDialog({
+      properties: ["openDirectory"],
+    });
+
+    if (result.canceled) {
+      return;
+    }
+
+    const path = result.filePaths[0];
+    
+    try {
+      await ddClient.extension.vm.service.get(`/volumes/stack/export?project=${project}&path=${path}`);
+      sendNotification.success(`Backup for stack ${project} started successfully.`);
+    } catch (error) {
+      sendNotification.error(`Failed to backup stack ${project}: ${error.message}`);
+    }
+  };
 
   const handleNavigate = (row) => async () => {
     track({ action: "ViewVolumeDetails" });

@@ -11,6 +11,8 @@ import (
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/labstack/echo/v4"
 
@@ -172,6 +174,127 @@ func (h *Handler) ExportVolume(ctx echo.Context) error {
 	err = cli.ContainerRemove(ctxReq, resp.ID, types.ContainerRemoveOptions{})
 	if err != nil {
 		return err
+	}
+
+	// Start container(s)
+	err = backend.StartContainersByName(ctxReq, cli, stoppedContainers)
+	if err != nil {
+		return err
+	}
+
+	return ctx.String(http.StatusCreated, "")
+}
+
+func (h *Handler) ExportStack(ctx echo.Context) error {
+	ctxReq := ctx.Request().Context()
+	project := ctx.QueryParam("project")
+	path := ctx.QueryParam("path")
+
+	if project == "" {
+		return ctx.String(http.StatusBadRequest, "project is required")
+	}
+	if path == "" {
+		return ctx.String(http.StatusBadRequest, "path is required")
+	}
+
+	cli, err := h.DockerClient()
+	if err != nil {
+		return err
+	}
+
+	// List all volumes for this project
+	v, err := cli.VolumeList(ctxReq, volume.ListOptions{
+		Filters: filters.NewArgs(filters.Arg("label", "com.docker.compose.project="+project)),
+	})
+	if err != nil {
+		return err
+	}
+
+	if len(v.Volumes) == 0 {
+		return ctx.String(http.StatusNotFound, "no volumes found for project")
+	}
+
+	volumeNames := make([]string, 0, len(v.Volumes))
+	for _, vol := range v.Volumes {
+		volumeNames = append(volumeNames, vol.Name)
+	}
+
+	// Progress tracking for the stack
+	defer func() {
+		h.ProgressCache.Lock()
+		for _, name := range volumeNames {
+			delete(h.ProgressCache.m, name)
+		}
+		h.ProgressCache.Unlock()
+		_ = backend.TriggerUIRefresh(ctxReq, cli)
+	}()
+
+	h.ProgressCache.Lock()
+	for _, name := range volumeNames {
+		h.ProgressCache.m[name] = "export"
+	}
+	h.ProgressCache.Unlock()
+
+	if err := backend.TriggerUIRefresh(ctxReq, cli); err != nil {
+		return err
+	}
+
+	// Stop container(s) attached to any of the volumes
+	stoppedContainers, err := backend.StopRunningContainersAttachedToVolumes(ctxReq, cli, volumeNames)
+	if err != nil {
+		return err
+	}
+
+	// Export each volume
+	for _, volumeName := range volumeNames {
+		// For simplicity, we use the same tar implementation as ExportVolume but in a loop.
+		// A more advanced implementation could run these in parallel if the target filesystem supports it.
+		fileName := fmt.Sprintf("%s_%s.tar.gz", project, volumeName)
+		
+		// tar command
+		cmd := []string{"tar", "-I", "\"pigz -6 -k\"", "-cvf",
+			"/vackup" + "/" + fileName,
+			"-C", "/vackup-volume", "."}
+
+		cmdJoined := strings.Join(cmd, " ")
+		binds := []string{
+			volumeName + ":" + "/vackup-volume",
+			path + ":" + "/vackup",
+		}
+
+		resp, err := cli.ContainerCreate(ctxReq, &container.Config{
+			Image: internal.AlpineTarZstdImage,
+			Cmd:   []string{"/bin/sh", "-c", cmdJoined},
+			User:  "root",
+			Labels: map[string]string{
+				"com.docker.desktop.extension":      "true",
+				"com.docker.desktop.extension.name": "Volumes Backup & Share",
+				"com.docker.compose.project":        "docker_volumes-backup-extension-desktop-extension",
+				"com.volumes-backup-extension.action": "export",
+				"com.volumes-backup-extension.volume": volumeName,
+			},
+		}, &container.HostConfig{
+			Binds: binds,
+		}, nil, nil, "")
+		if err != nil {
+			return err
+		}
+
+		if err := cli.ContainerStart(ctxReq, resp.ID, types.ContainerStartOptions{}); err != nil {
+			return err
+		}
+
+		statusCh, errCh := cli.ContainerWait(ctxReq, resp.ID, container.WaitConditionNotRunning)
+		select {
+		case err := <-errCh:
+			if err != nil {
+				return err
+			}
+		case <-statusCh:
+			// check status code if needed
+		}
+		
+		_ = cli.ContainerRemove(ctxReq, resp.ID, types.ContainerRemoveOptions{})
 	}
 
 	// Start container(s)

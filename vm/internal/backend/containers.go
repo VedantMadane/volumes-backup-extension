@@ -40,17 +40,27 @@ func GetContainersForVolume(ctx context.Context, cli *client.Client, volumeName 
 }
 
 func StopRunningContainersAttachedToVolume(ctx context.Context, cli *client.Client, volumeName string) ([]string, error) {
+	return StopRunningContainersAttachedToVolumes(ctx, cli, []string{volumeName})
+}
+
+func StopRunningContainersAttachedToVolumes(ctx context.Context, cli *client.Client, volumeNames []string) ([]string, error) {
 	var stoppedContainersByExtension []string
 	var timeout = 10 // seconds
 
-	containerNames := GetContainersForVolume(ctx, cli, volumeName,
-		filters.NewArgs(
-			filters.Arg("status", "running"),
-			filters.Arg("status", "restarting"),
-		))
+	allContainerNames := make(map[string]struct{})
+	for _, volumeName := range volumeNames {
+		containerNames := GetContainersForVolume(ctx, cli, volumeName,
+			filters.NewArgs(
+				filters.Arg("status", "running"),
+				filters.Arg("status", "restarting"),
+			))
+		for _, name := range containerNames {
+			allContainerNames[name] = struct{}{}
+		}
+	}
 
 	g, gCtx := errgroup.WithContext(ctx)
-	for _, containerName := range containerNames {
+	for containerName := range allContainerNames {
 		containerName := containerName
 		g.Go(func() error {
 			// if the container linked to this volume is running then it must be stopped to ensure data integrity
@@ -81,21 +91,23 @@ func StopRunningContainersAttachedToVolume(ctx context.Context, cli *client.Clie
 	}
 
 	//wait for containers with "removing" status to be completely removed
-	removingContainerNames := GetContainersForVolume(ctx, cli, volumeName,
-		filters.NewArgs(
-			filters.Arg("status", "removing"),
-		))
-	for _, containerName := range removingContainerNames {
-		containerName := containerName
-		g.Go(func() error {
-			log.Infof("container %s is being removed, waiting for removal to complete", containerName)
-			cli.ContainerWait(ctx, containerName, container.WaitConditionRemoved)
-			log.Infof("container %s removed successfully", containerName)
-			return nil
-		})
+	for _, volumeName := range volumeNames {
+		removingContainerNames := GetContainersForVolume(ctx, cli, volumeName,
+			filters.NewArgs(
+				filters.Arg("status", "removing"),
+			))
+		for _, containerName := range removingContainerNames {
+			containerName := containerName
+			g.Go(func() error {
+				log.Infof("container %s is being removed, waiting for removal to complete", containerName)
+				cli.ContainerWait(ctx, containerName, container.WaitConditionRemoved)
+				log.Infof("container %s removed successfully", containerName)
+				return nil
+			})
+		}
 	}
 
-	return containerNames, g.Wait()
+	return stoppedContainersByExtension, g.Wait()
 }
 
 func StartContainersByName(ctx context.Context, cli *client.Client, containers []string) error {

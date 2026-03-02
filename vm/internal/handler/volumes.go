@@ -16,6 +16,7 @@ type VolumesResponse struct {
 
 type VolumeData struct {
 	Driver     string
+	Labels     map[string]string
 	Size       int64
 	SizeHuman  string
 	Containers []string
@@ -41,6 +42,7 @@ func (h *Handler) Volumes(ctx echo.Context) error {
 	for _, vol := range v.Volumes {
 		res.data[vol.Name] = VolumeData{
 			Driver: vol.Driver,
+			Labels: vol.Labels,
 		}
 	}
 

@@ -6,6 +6,7 @@ const ddClient = createDockerDesktopClient();
 
 type VolumeData = {
   Driver: string;
+  Labels: Record<string, string>;
   Size: number;
   SizeHuman: string;
   Containers: string[];
@@ -15,6 +16,7 @@ export interface IVolumeRow {
   id: number;
   volumeDriver: string;
   volumeName: string;
+  volumeLabels?: Record<string, string>;
   volumeContainers?: unknown[] | null;
   volumeSize?: string;
   volumeBytes?: number;
@@ -47,6 +49,7 @@ export const useGetVolumes = () => {
               id: index,
               volumeName: key,
               volumeDriver: value.Driver,
+              volumeLabels: value.Labels,
             });
             index++;
           }
